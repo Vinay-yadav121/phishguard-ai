@@ -1,68 +1,66 @@
+import os
+import re
 import sqlite3
-from datetime import datetime
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+
 import joblib
-import re
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = BASE_DIR / "phishing_model.pkl"
+DB_PATH = Path(os.getenv("DATABASE_PATH", str(BASE_DIR / "phishguard.db")))
+
+if not MODEL_PATH.exists():
+    raise RuntimeError(f"ML model not found at {MODEL_PATH}")
+
+model = joblib.load(MODEL_PATH)
+if not hasattr(model, "predict_proba") or not hasattr(model, "classes_"):
+    raise RuntimeError("The saved model must support predict_proba and expose classes_.")
+
+def get_phishing_class():
+    for label in model.classes_:
+        if str(label).lower() in {"1", "phishing", "malicious", "unsafe", "bad"}:
+            return label
+    raise RuntimeError(f"Cannot identify phishing class from model classes: {model.classes_}")
+
+PHISHING_CLASS = get_phishing_class()
 
 app = FastAPI(
     title="PhishGuard AI",
-    version="2.0",
-    description="ML-powered phishing URL detection"
+    version="2.1.0",
+    description="Machine-learning-assisted phishing URL risk analysis."
 )
 
-# Frontend connection
+def get_allowed_origins():
+    configured = os.getenv("FRONTEND_ORIGINS", "")
+    defaults = ["http://localhost:5173", "https://phishguard-ai-roan.vercel.app"]
+    return [item.strip().rstrip("/") for item in configured.split(",") if item.strip()] or defaults
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://phishguard-ai-roan.vercel.app",
-        "https://phishguard-ai-roan.vercel.app",
-        "http://localhost:5173"
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=get_allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
-
-# Load trained ML model
-MODEL_PATH = Path(__file__).parent / "phishing_model.pkl"
-model = joblib.load(MODEL_PATH)
-
-
 class URLRequest(BaseModel):
-    url: str = Field(min_length=1, max_length=2048)
+    url: str = Field(min_length=3, max_length=2048)
 
-
-def get_phishing_class():
-    classes = model.classes_
-
-    for label in classes:
-        name = str(label).lower()
-
-        if any(word in name for word in [
-            "phishing", "malicious", "unsafe", "bad"
-        ]):
-            return label
-
-    # Numeric labels: 1 represents phishing
-    if 1 in classes:
-        return 1
-
-    raise RuntimeError(
-        f"Cannot identify phishing class: {classes}"
-    )
-
-
-PHISHING_CLASS = get_phishing_class()
-# SQLite database
-DB_PATH = Path(__file__).parent / "phishguard.db"
-
+    @field_validator("url")
+    @classmethod
+    def clean_url(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Please enter a URL.")
+        return value
 
 def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS scans (
@@ -74,127 +72,87 @@ def init_db():
                 scanned_at TEXT NOT NULL
             )
         """)
-
+        conn.commit()
 
 init_db()
 
+def normalize_url(raw_url: str) -> str:
+    value = raw_url.strip()
+    if not value.startswith(("http://", "https://")):
+        value = "https://" + value
+    parsed = urlparse(value)
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The URL contains an invalid port.")
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Please enter a valid HTTP or HTTPS URL.")
+    if any(ch.isspace() for ch in value):
+        raise HTTPException(status_code=400, detail="The URL cannot contain spaces.")
+    return value
+
+def collect_indicators(url: str):
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    reasons = []
+    if parsed.scheme != "https":
+        reasons.append("The URL does not use HTTPS.")
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", hostname):
+        reasons.append("The hostname is an IPv4 address.")
+    if "@" in parsed.netloc:
+        reasons.append("The URL contains an @ symbol.")
+    if len(url) > 75:
+        reasons.append("The URL is unusually long.")
+    if hostname.count(".") >= 3:
+        reasons.append("The hostname contains multiple subdomains.")
+    for word in ("login", "verify", "update", "secure", "account", "password", "bank", "free", "confirm", "signin"):
+        if word in hostname:
+            reasons.append(f"The hostname contains the keyword '{word}'.")
+    return reasons
 
 @app.get("/")
 def home():
-    return {
-        "message": "PhishGuard AI Backend Running",
-        "status": "success",
-        "ml_model": "loaded"
-    }
-
+    return {"message": "PhishGuard AI API is running", "status": "success", "model_loaded": True}
 
 @app.get("/health")
 def health():
-    return {
-        "status": "healthy",
-        "model_loaded": model is not None
-    }
-
+    return {"status": "healthy", "model_loaded": model is not None, "model_classes": [str(c) for c in model.classes_]}
 
 @app.post("/analyze")
 def analyze_url(request: URLRequest):
-    url = request.url.strip()
-
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-
-    parsed = urlparse(url)
-
-    if not parsed.hostname:
-        raise HTTPException(
-            status_code=400,
-            detail="Please enter a valid URL"
-        )
-
-    # ML prediction
-    prediction = model.predict([url])[0]
-    probabilities = model.predict_proba([url])[0]
-
-    classes = list(model.classes_)
-    phishing_index = classes.index(PHISHING_CLASS)
-
-    phishing_probability = float(
-        probabilities[phishing_index]
-    )
+    url = normalize_url(request.url)
+    try:
+        probabilities = model.predict_proba([url])[0]
+        classes = list(model.classes_)
+        phishing_probability = float(probabilities[classes.index(PHISHING_CLASS)])
+        prediction = model.predict([url])[0]
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Model prediction failed: {type(exc).__name__}")
 
     risk_score = round(phishing_probability * 100, 2)
+    result = "Phishing" if risk_score >= 70 else "Suspicious" if risk_score >= 40 else "Likely Safe"
+    confidence = round(float(max(probabilities)) * 100, 2)
+    reasons = collect_indicators(url)
 
-    # URL security indicators
-    hostname = parsed.hostname.lower()
-    reasons = []
-
-    if parsed.scheme != "https":
-        reasons.append("URL does not use HTTPS")
-
-    # Detect IPv4 address
-    if re.match(
-        r"^\d{1,3}(?:\.\d{1,3}){3}$",
-        hostname
-    ):
-        reasons.append("Website uses an IP address")
-
-    if "@" in url:
-        reasons.append("URL contains @ symbol")
-
-    if len(url) > 75:
-        reasons.append("URL is unusually long")
-
-    if hostname.count(".") >= 3:
-        reasons.append("URL contains multiple subdomains")
-
-    suspicious_words = [
-        "login", "verify", "update", "secure",
-        "account", "password", "bank", "free",
-        "confirm", "signin"
-    ]
-
-    for word in suspicious_words:
-        if word in hostname:
-            reasons.append(f"Suspicious keyword: {word}")
-
-    # Final classification based on ML probability
-    if risk_score >= 70:
-        result = "Phishing"
-    elif risk_score >= 40:
-        result = "Suspicious"
-    else:
-        result = "Likely Safe"
-
-        
-    # Save scan to SQLite database
     with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            INSERT INTO scans
-            (url, result, risk_score, confidence, scanned_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                url,
-                result,
-                risk_score,
-                round(max(probabilities) * 100, 2),
-                datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            )
+        cursor = conn.execute(
+            """INSERT INTO scans (url, result, risk_score, confidence, scanned_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (url, result, risk_score, confidence, datetime.now(timezone.utc).isoformat(timespec="seconds"))
         )
-
+        scan_id = cursor.lastrowid
+        conn.commit()
 
     return {
+        "id": scan_id,
         "url": url,
         "result": result,
         "risk_score": risk_score,
-        "confidence": round(
-            max(probabilities) * 100, 2
-        ),
+        "confidence": confidence,
         "ml_prediction": str(prediction),
-        "detection_method": "TF-IDF + Logistic Regression",
+        "detection_method": "Character TF-IDF + Logistic Regression",
         "reasons": reasons,
-        "status": "success"
+        "status": "success",
     }
 
 @app.get("/history")
@@ -202,15 +160,13 @@ def get_history():
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT * FROM scans ORDER BY id DESC LIMIT 100"
+            "SELECT id, url, result, risk_score, confidence, scanned_at FROM scans ORDER BY id DESC LIMIT 50"
         ).fetchall()
-
     return [dict(row) for row in rows]
-
 
 @app.delete("/history")
 def clear_history():
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("DELETE FROM scans")
-
-    return {"message": "Scan history cleared"}
+        conn.commit()
+    return {"message": "Scan history cleared", "status": "success"}

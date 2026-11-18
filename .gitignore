@@ -1,8 +1,11 @@
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
 venv/
 .env
+.env.*
+!.env.example
+backend/phishguard.db
 
 # Node
 node_modules/
@@ -10,6 +13,4 @@ frontend/dist/
 
 # IDE
 .vscode/
-backend/phishguard.db
-
-backend/phishguard.db
+.DS_Store
