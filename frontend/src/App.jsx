@@ -69,7 +69,7 @@ function App() {
     }
   }
 
-  const riskClass = result?.result === "Phishing" ? "danger" : result?.result === "Suspicious" ? "warning" : "safe";
+  const riskClass = result?.result === "Likely Phishing" ? "danger" : result?.result === "Suspicious" ? "warning" : "safe";
 
   return (
     <div className="app-shell">
@@ -82,7 +82,7 @@ function App() {
         <section className="hero">
           <div className="eyebrow"><span /> CYBERSECURITY · URL INTELLIGENCE</div>
           <h1>Know before<br /><em>you click.</em></h1>
-          <p className="hero-copy">Analyze suspicious links with a machine-learning model and inspect URL signals that may indicate phishing.</p>
+          <p className="hero-copy">Screen URLs using explainable structural signals. Results are preliminary indicators, not proof that a site is safe or malicious.</p>
         </section>
 
         <section className="scanner-card">
@@ -103,7 +103,7 @@ function App() {
           {result && <section className={`result-panel ${riskClass}`} aria-live="polite">
             <div className="result-top"><div><span className="section-kicker">ANALYSIS RESULT</span><h3>{result.result}</h3></div><div className="risk-score"><strong>{result.risk_score}%</strong><span>model risk score</span></div></div>
             <div className="meter"><span style={{ width: `${Math.min(100, Math.max(0, result.risk_score))}%` }} /></div>
-            <div className="metrics"><div><span>Model confidence</span><strong>{result.confidence}%</strong></div><div><span>Detection model</span><strong>TF-IDF + Logistic Regression</strong></div></div>
+            <div className="metrics"><div><span>Assessment</span><strong>{result.assessment_type || "URL screening"}</strong></div><div><span>Detection method</span><strong>{result.detection_method || "URL indicators"}</strong></div></div>
             <div className="indicators"><h4>URL indicators</h4>{result.reasons.length ? <ul>{result.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul> : <p>No heuristic indicators were found in this URL.</p>}</div>
             <p className="analyzed-url"><span>SCANNED URL</span>{result.url}</p>
           </section>}
@@ -112,10 +112,10 @@ function App() {
         <section className="history-card">
           <div className="history-heading"><div><span className="section-kicker">RECENT ACTIVITY</span><h2>Scan history</h2></div><button className="clear-button" onClick={clearHistory} disabled={!history.length}>Clear history</button></div>
           {historyError && <p className="history-error">{historyError}</p>}
-          {history.length ? <div className="table-wrap"><table><thead><tr><th>URL</th><th>Result</th><th>Risk</th><th>Scanned</th></tr></thead><tbody>{history.map((item) => <tr key={item.id}><td className="url-cell">{item.url}</td><td><span className={`pill ${item.result === "Phishing" ? "pill-danger" : item.result === "Suspicious" ? "pill-warning" : "pill-safe"}`}>{item.result}</span></td><td>{item.risk_score}%</td><td>{new Date(item.scanned_at).toLocaleString()}</td></tr>)}</tbody></table></div> : <p className="empty-state">No scans yet. Analyze a URL to see activity here.</p>}
+          {history.length ? <div className="table-wrap"><table><thead><tr><th>URL</th><th>Result</th><th>Risk</th><th>Scanned</th></tr></thead><tbody>{history.map((item) => <tr key={item.id}><td className="url-cell">{item.url}</td><td><span className={`pill ${item.result === "Likely Phishing" ? "pill-danger" : item.result === "Suspicious" ? "pill-warning" : "pill-safe"}`}>{item.result}</span></td><td>{item.risk_score}%</td><td>{new Date(item.scanned_at).toLocaleString()}</td></tr>)}</tbody></table></div> : <p className="empty-state">No scans yet. Analyze a URL to see activity here.</p>}
         </section>
 
-        <p className="disclaimer"><strong>Research project notice:</strong> This tool provides an experimental ML-based assessment, not a guarantee that a website is safe or malicious. Do not rely on it as the sole security decision.</p>
+        <p className="disclaimer"><strong>Important:</strong> {result?.notice || "This tool performs preliminary URL screening. A low risk score does not prove a site is safe. It does not visit the submitted URL or verify the live website content. Do not rely on it as your only security control."}</p>
       </main>
       <footer>PhishGuard AI <span>·</span> Machine-learning-assisted phishing URL analysis</footer>
     </div>

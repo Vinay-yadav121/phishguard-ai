@@ -1,145 +1,62 @@
 # PhishGuard AI
 
-A React + FastAPI application that demonstrates machine-learning-assisted phishing URL risk analysis.
+PhishGuard AI is a web application for preliminary phishing-risk screening of HTTP/HTTPS URLs. It combines an accessible React interface, a FastAPI API, explainable URL-structure indicators, and local scan history.
 
-> **Research/demo disclaimer:** The included training dataset has only 8 examples (4 benign and 4 phishing). The model is suitable for demonstrating a training and inference workflow, not for production security decisions. A low score does not prove a URL is safe.
+> **Important limitation:** This project does not guarantee that a URL is safe or malicious. It does not visit the submitted website, inspect page content, follow redirects, or query a live threat-intelligence provider. A low score means only that this ruleset found few common structural warning signs. Never enter passwords or personal information, and do not use this as the sole security control.
 
 ## Features
+- URL input and validation (HTTP/HTTPS; scheme is added when omitted)
+- Explainable indicators: HTTP, IP-literal host, misleading `@`, punycode, long URL, deep subdomains, risky-looking keywords/TLDs, URL shorteners, encoded characters, non-standard ports, and large query strings
+- Three screening outcomes: `No obvious risk signals`, `Suspicious`, `Likely Phishing`
+- 0–100 **heuristic risk score**, not a probability or model confidence
+- SQLite scan history and clear-history action
+- FastAPI OpenAPI docs at `/docs`
+- Optional model-training script that refuses to train on tiny datasets and reports held-out evaluation
 
-- URL analysis through a FastAPI endpoint
-- Character-level TF-IDF features and Logistic Regression classifier
-- Risk score and model confidence
-- Explainable URL indicators (HTTPS, IP host, URL length, subdomains and suspicious hostname keywords)
-- SQLite scan history with clear-history action
-- React responsive interface
-- Health endpoint for deployment checks
+## Stack
+- Frontend: React + Vite
+- Backend: Python + FastAPI
+- Storage: SQLite
+- Experimental ML training: scikit-learn (not used as ground truth by the live heuristic scorer)
 
-## Architecture
+## Local setup
 
-```text
-Browser (React + Vite on Vercel)
-             |
-             | POST /analyze, GET /history
-             v
-       FastAPI API (Render)
-             |
-       TF-IDF + Logistic Regression
-             |
-        SQLite scan history
-```
-
-## Repository structure
-
-```text
-backend/
-  main.py
-  train_model.py
-  requirements.txt
-  phishing_model.pkl
-dataset/
-  urls.csv
-frontend/
-  src/
-  package.json
-render.yaml
-```
-
-## Run locally
-
-### 1. Backend
-
-From the repository root:
-
+### Backend
 ```bash
 cd backend
-python -m venv venv
-# Windows PowerShell:
-.\venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source venv/bin/activate
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn main:app --reload
+uvicorn main:app --reload --port 8000
 ```
+Open `http://127.0.0.1:8000/docs`.
 
-API: `http://127.0.0.1:8000`  
-Health: `http://127.0.0.1:8000/health`  
-Interactive API docs: `http://127.0.0.1:8000/docs`
-
-### 2. Frontend
-
-Open a second terminal:
-
+### Frontend
 ```bash
 cd frontend
 npm install
 ```
-
-Create `frontend/.env.local`:
-
-```env
-VITE_API_URL=http://127.0.0.1:8000
-```
-
-Then run:
-
+Set `VITE_API_URL=http://127.0.0.1:8000` in `frontend/.env.local` (or copy `.env.example` to `.env.local`), then run:
 ```bash
 npm run dev
 ```
 
-Open the Vite URL shown in the terminal (usually `http://localhost:5173`).
-
 ## Deployment
+- Deploy `backend/` as a Python web service on Render. Start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+- Set `FRONTEND_ORIGINS` on Render to the exact Vercel frontend origin, e.g. `https://your-project.vercel.app`.
+- Deploy `frontend/` on Vercel with build command `npm run build`, output directory `dist`, and `VITE_API_URL` set to the Render API base URL (no trailing slash).
+- Redeploy the frontend after changing `VITE_API_URL` because Vite embeds it at build time.
 
-### Render (backend)
-
-The included `render.yaml` describes the API service. You can also create a Web Service manually:
-
-- Root Directory: `backend`
-- Build Command: `pip install -r requirements.txt`
-- Start Command: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- Health Check Path: `/health`
-
-Set `FRONTEND_ORIGINS` to the exact deployed frontend origin, for example:
-
-```text
-https://phishguard-ai-roan.vercel.app
-```
-
-For durable SQLite history on Render, attach a persistent disk and set `DATABASE_PATH` to a path on that disk (for example `/var/data/phishguard.db`). Without a persistent disk, local filesystem data may be lost on redeploy/restart.
-
-### Vercel (frontend)
-
-- Import the GitHub repository.
-- Root Directory: `frontend`
-- Framework Preset: Vite
-- Build Command: `npm run build`
-- Output Directory: `dist`
-- Add Environment Variable `VITE_API_URL` with the Render API base URL (no trailing slash), e.g. `https://YOUR-API.onrender.com`.
-- Redeploy after changing environment variables.
+## Model training
+`backend/train_model.py` is an experimental offline training utility. It requires at least 500 unique labelled URLs with both classes and prints a held-out classification report. The included eight-row sample CSV is intentionally insufficient, so training will stop rather than create a misleading model. Obtain a larger dataset from a reputable source, review its licence/terms, deduplicate it, preserve time-aware splits where appropriate, and evaluate precision, recall, F1, false-positive rate and calibration before using a model in production.
 
 ## API
+- `GET /` service status
+- `GET /health` health check
+- `POST /analyze` JSON body: `{"url":"https://example.com"}`
+- `GET /history` last 50 scans
+- `DELETE /history` clear scan history
 
-- `GET /` — basic API status
-- `GET /health` — health and model status
-- `POST /analyze` — JSON body: `{"url":"https://example.com"}`
-- `GET /history` — latest 50 scans
-- `DELETE /history` — clear scan history
-
-## Retrain the model
-
-From the repository root:
-
-```bash
-cd backend
-python train_model.py
-```
-
-The script reads `dataset/urls.csv` and writes `backend/phishing_model.pkl`. The dataset must contain `url` and `label` columns with at least two classes.
-
-## Important limitations and next steps
-
-- The bundled dataset is tiny and synthetic/example-oriented. Collect a larger, licensed, representative dataset before making accuracy claims.
-- Evaluate with a stratified train/test split and report precision, recall, F1 and a confusion matrix. Avoid data leakage and duplicates across splits.
-- URL lexical signals and a text classifier cannot reliably establish whether a site is safe. Use reputable threat-intelligence feeds and safe sandboxing for a stronger system.
-- SQLite is suitable for a small demo. Consider managed PostgreSQL for a multi-user production deployment.
-- Never submit credentials or sensitive personal data to this demo.
+## Security and privacy notes
+The backend does not fetch or open submitted URLs, reducing SSRF exposure. URLs are stored in the local SQLite database for scan history; do not submit private URLs containing tokens or personal data. For a public production service, add rate limiting, retention controls, persistent database storage, monitoring, and a reviewed threat-intelligence integration.

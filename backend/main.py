@@ -1,172 +1,103 @@
-import os
-import re
-import sqlite3
+import os, re, sqlite3, ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 
-import joblib
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "phishing_model.pkl"
-DB_PATH = Path(os.getenv("DATABASE_PATH", str(BASE_DIR / "phishguard.db")))
+DB_PATH = Path(os.getenv('DATABASE_PATH', str(BASE_DIR / 'phishguard.db')))
 
-if not MODEL_PATH.exists():
-    raise RuntimeError(f"ML model not found at {MODEL_PATH}")
-
-model = joblib.load(MODEL_PATH)
-if not hasattr(model, "predict_proba") or not hasattr(model, "classes_"):
-    raise RuntimeError("The saved model must support predict_proba and expose classes_.")
-
-def get_phishing_class():
-    for label in model.classes_:
-        if str(label).lower() in {"1", "phishing", "malicious", "unsafe", "bad"}:
-            return label
-    raise RuntimeError(f"Cannot identify phishing class from model classes: {model.classes_}")
-
-PHISHING_CLASS = get_phishing_class()
-
-app = FastAPI(
-    title="PhishGuard AI",
-    version="2.1.0",
-    description="Machine-learning-assisted phishing URL risk analysis."
-)
-
-def get_allowed_origins():
-    configured = os.getenv("FRONTEND_ORIGINS", "")
-    defaults = ["http://localhost:5173", "https://phishguard-ai-roan.vercel.app"]
-    return [item.strip().rstrip("/") for item in configured.split(",") if item.strip()] or defaults
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=get_allowed_origins(),
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
-)
+app = FastAPI(title='PhishGuard AI', version='3.0.0', description='Explainable URL risk screening. Results are indicators, not a guarantee.')
+origins = [x.strip().rstrip('/') for x in os.getenv('FRONTEND_ORIGINS', 'https://phishguard-ai-roan.vercel.app,http://localhost:5173').split(',') if x.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False, allow_methods=['GET','POST','DELETE','OPTIONS'], allow_headers=['Content-Type'])
 
 class URLRequest(BaseModel):
     url: str = Field(min_length=3, max_length=2048)
-
-    @field_validator("url")
+    @field_validator('url')
     @classmethod
-    def clean_url(cls, value):
+    def trim(cls, value):
         value = value.strip()
-        if not value:
-            raise ValueError("Please enter a URL.")
+        if not value: raise ValueError('Please enter a URL.')
         return value
 
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS scans (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                url TEXT NOT NULL,
-                result TEXT NOT NULL,
-                risk_score REAL NOT NULL,
-                confidence REAL NOT NULL,
-                scanned_at TEXT NOT NULL
-            )
-        """)
-        conn.commit()
-
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, result TEXT NOT NULL, risk_score REAL NOT NULL, confidence REAL NOT NULL DEFAULT 0, scanned_at TEXT NOT NULL)''')
+        db.commit()
 init_db()
 
-def normalize_url(raw_url: str) -> str:
-    value = raw_url.strip()
-    if not value.startswith(("http://", "https://")):
-        value = "https://" + value
-    parsed = urlparse(value)
-    try:
-        _ = parsed.port
-    except ValueError:
-        raise HTTPException(status_code=400, detail="The URL contains an invalid port.")
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise HTTPException(status_code=400, detail="Please enter a valid HTTP or HTTPS URL.")
-    if any(ch.isspace() for ch in value):
-        raise HTTPException(status_code=400, detail="The URL cannot contain spaces.")
+def normalize_url(raw):
+    value = raw.strip()
+    if any(ord(c) < 32 or c.isspace() for c in value):
+        raise HTTPException(400, 'URL must not contain spaces or control characters.')
+    if not re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://', value): value = 'https://' + value
+    p = urlparse(value)
+    try: _ = p.port
+    except ValueError: raise HTTPException(400, 'The URL contains an invalid port.')
+    if p.scheme.lower() not in ('http','https') or not p.hostname:
+        raise HTTPException(400, 'Enter a valid HTTP or HTTPS URL, such as https://example.com.')
+    if p.username or p.password:
+        raise HTTPException(400, 'URLs containing embedded usernames or passwords are not accepted.')
+    if len(p.hostname) > 253: raise HTTPException(400, 'Hostname is too long.')
     return value
 
-def collect_indicators(url: str):
-    parsed = urlparse(url)
-    hostname = (parsed.hostname or "").lower()
-    reasons = []
-    if parsed.scheme != "https":
-        reasons.append("The URL does not use HTTPS.")
-    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", hostname):
-        reasons.append("The hostname is an IPv4 address.")
-    if "@" in parsed.netloc:
-        reasons.append("The URL contains an @ symbol.")
-    if len(url) > 75:
-        reasons.append("The URL is unusually long.")
-    if hostname.count(".") >= 3:
-        reasons.append("The hostname contains multiple subdomains.")
-    for word in ("login", "verify", "update", "secure", "account", "password", "bank", "free", "confirm", "signin"):
-        if word in hostname:
-            reasons.append(f"The hostname contains the keyword '{word}'.")
-    return reasons
+SUSPICIOUS_TLDS = {'zip','mov','top','click','country','gq','tk','work','support','rest','fit','party','review','country'}
+KEYWORDS = {'login','log-in','signin','sign-in','verify','verification','update','secure','account','password','wallet','banking','payment','confirm','recover','webscr','authenticate'}
+SHORTENERS = {'bit.ly','tinyurl.com','t.co','is.gd','cutt.ly','rebrand.ly','shorturl.at','rb.gy'}
 
-@app.get("/")
-def home():
-    return {"message": "PhishGuard AI API is running", "status": "success", "model_loaded": True}
-
-@app.get("/health")
-def health():
-    return {"status": "healthy", "model_loaded": model is not None, "model_classes": [str(c) for c in model.classes_]}
-
-@app.post("/analyze")
-def analyze_url(request: URLRequest):
-    url = normalize_url(request.url)
+def assess(url):
+    p = urlparse(url); host = (p.hostname or '').lower().rstrip('.')
+    decoded = unquote(url).lower(); reasons=[]; score=0
+    def add(points, reason):
+        nonlocal score
+        score += points; reasons.append(reason)
+    is_ip = False
     try:
-        probabilities = model.predict_proba([url])[0]
-        classes = list(model.classes_)
-        phishing_probability = float(probabilities[classes.index(PHISHING_CLASS)])
-        prediction = model.predict([url])[0]
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Model prediction failed: {type(exc).__name__}")
+        ipaddress.ip_address(host); is_ip = True; add(24, 'The hostname is an IP address rather than a conventional domain.')
+    except ValueError: pass
+    if p.scheme.lower() != 'https': add(12, 'The URL uses HTTP instead of encrypted HTTPS.')
+    if '@' in p.netloc: add(25, 'The URL contains an @ symbol that can obscure the actual destination.')
+    if host.startswith('xn--') or '.xn--' in host: add(18, 'The hostname uses internationalized/punycode encoding; verify the spelling carefully.')
+    if len(url) > 120: add(10, 'The URL is unusually long.')
+    if len(url) > 200: add(8, 'The URL is exceptionally long and may hide destination details.')
+    if not is_ip and host.count('.') >= 3: add(8, 'The hostname has several subdomain levels.')
+    if '-' in host: add(5, 'The hostname contains hyphens.')
+    if any(k in host for k in KEYWORDS): add(14, 'The hostname contains a credential or account-related keyword.')
+    if any(t in host.split('.')[-1:] for t in SUSPICIOUS_TLDS): add(12, 'The top-level domain is sometimes associated with higher-abuse registrations; this alone is not proof.')
+    if host in SHORTENERS: add(12, 'This is a URL-shortening domain, so the final destination is not visible here.')
+    if re.search(r'%[0-9a-fA-F]{2}', url): add(5, 'The URL contains percent-encoded characters.')
+    if re.search(r'(?:https?%3a|https?://)', decoded[decoded.find('://')+3:] if '://' in decoded else decoded): add(12, 'The URL appears to contain another embedded URL.')
+    if p.port and p.port not in (80,443): add(8, 'The URL uses a non-standard web port.')
+    if p.query.count('=') >= 8: add(5, 'The query string contains many parameters.')
+    score = min(100, score)
+    if score >= 55: label='Likely Phishing'
+    elif score >= 25: label='Suspicious'
+    else: label='No obvious risk signals'
+    if not reasons: reasons=['No common structural warning signs were detected. This does not establish that the site is trustworthy.']
+    return score, label, reasons
 
-    risk_score = round(phishing_probability * 100, 2)
-    result = "Phishing" if risk_score >= 70 else "Suspicious" if risk_score >= 40 else "Likely Safe"
-    confidence = round(float(max(probabilities)) * 100, 2)
-    reasons = collect_indicators(url)
-
-    with sqlite3.connect(DB_PATH) as conn:
-        cursor = conn.execute(
-            """INSERT INTO scans (url, result, risk_score, confidence, scanned_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (url, result, risk_score, confidence, datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        )
-        scan_id = cursor.lastrowid
-        conn.commit()
-
-    return {
-        "id": scan_id,
-        "url": url,
-        "result": result,
-        "risk_score": risk_score,
-        "confidence": confidence,
-        "ml_prediction": str(prediction),
-        "detection_method": "Character TF-IDF + Logistic Regression",
-        "reasons": reasons,
-        "status": "success",
-    }
-
-@app.get("/history")
-def get_history():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, url, result, risk_score, confidence, scanned_at FROM scans ORDER BY id DESC LIMIT 50"
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-@app.delete("/history")
+@app.get('/')
+def home(): return {'message':'PhishGuard AI API is running','status':'success','version':'3.0.0'}
+@app.get('/health')
+def health(): return {'status':'healthy','service':'PhishGuard AI','database':'available'}
+@app.post('/analyze')
+def analyze(request: URLRequest):
+    url=normalize_url(request.url); score,label,reasons=assess(url)
+    now=datetime.now(timezone.utc).isoformat(timespec='seconds')
+    with sqlite3.connect(DB_PATH) as db:
+        cur=db.execute('INSERT INTO scans (url,result,risk_score,confidence,scanned_at) VALUES (?,?,?,?,?)',(url,label,score,0,now)); scan_id=cur.lastrowid; db.commit()
+    return {'id':scan_id,'url':url,'result':label,'risk_score':score,'confidence':None,'assessment_type':'Heuristic URL screening','detection_method':'Explainable URL structure and reputation-pattern indicators','reasons':reasons,'status':'success','notice':'This is a preliminary screening, not a verdict. A low score does not prove a website is safe.'}
+@app.get('/history')
+def history():
+    with sqlite3.connect(DB_PATH) as db:
+        db.row_factory=sqlite3.Row
+        rows=db.execute('SELECT id,url,result,risk_score,scanned_at FROM scans ORDER BY id DESC LIMIT 50').fetchall()
+    return [dict(r) for r in rows]
+@app.delete('/history')
 def clear_history():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("DELETE FROM scans")
-        conn.commit()
-    return {"message": "Scan history cleared", "status": "success"}
+    with sqlite3.connect(DB_PATH) as db: db.execute('DELETE FROM scans'); db.commit()
+    return {'message':'Scan history cleared','status':'success'}
