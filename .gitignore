@@ -14,3 +14,7 @@ frontend/dist/
 # IDE
 .vscode/
 .DS_Store
+
+# Local dataset source and backup
+dataset/legitphish_original.csv
+dataset/urls_starter_backup.csv

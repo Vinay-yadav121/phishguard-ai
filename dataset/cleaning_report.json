@@ -1,0 +1,19 @@
+{
+    "source_file": "legitphish_original.csv",
+    "original_rows": 101219,
+    "missing_rows_removed": 1,
+    "empty_urls_removed": 0,
+    "invalid_urls_removed": 16,
+    "duplicates_removed": 346,
+    "final_rows": 100856,
+    "class_distribution": {
+        "1": 63476,
+        "0": 37380
+    },
+    "label_mapping": {
+        "0": "Benign / legitimate",
+        "1": "Phishing"
+    },
+    "dataset_sha256": "7be9f764ca3a59a98e70e5aa8adea74e03880464c01e97cbe7d0cf28f2834f91",
+    "output_file": "C:\\Users\\vinay\\Documents\\phishguard-ai\\dataset\\urls.csv"
+}

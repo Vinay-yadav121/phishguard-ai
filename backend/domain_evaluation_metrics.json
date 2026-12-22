@@ -1,0 +1,53 @@
+{
+    "evaluation_type": "registrable-domain-separated holdout",
+    "status": "experimental",
+    "accuracy": 0.9903737563861253,
+    "precision": 0.990217196194579,
+    "recall": 0.9936953976402774,
+    "f1_score": 0.9919532479208811,
+    "confusion_matrix": [
+        [
+            7383,
+            109
+        ],
+        [
+            70,
+            11033
+        ]
+    ],
+    "classification_report": {
+        "Benign": {
+            "precision": 0.990607808935999,
+            "recall": 0.9854511478910838,
+            "f1-score": 0.98802275008364,
+            "support": 7492.0
+        },
+        "Phishing": {
+            "precision": 0.990217196194579,
+            "recall": 0.9936953976402774,
+            "f1-score": 0.9919532479208811,
+            "support": 11103.0
+        },
+        "accuracy": 0.9903737563861253,
+        "macro avg": {
+            "precision": 0.990412502565289,
+            "recall": 0.9895732727656805,
+            "f1-score": 0.9899879990022606,
+            "support": 18595.0
+        },
+        "weighted avg": {
+            "precision": 0.990374575633069,
+            "recall": 0.9903737563861253,
+            "f1-score": 0.9903696345949003,
+            "support": 18595.0
+        }
+    },
+    "dataset_rows": 100856,
+    "training_rows": 82261,
+    "testing_rows": 18595,
+    "training_domains": 50236,
+    "testing_domains": 12559,
+    "shared_domains": 0,
+    "random_state": 42,
+    "trained_at": "2026-12-22T15:05:41.550720+00:00"
+}
