@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlparse, unquote
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
@@ -82,8 +83,29 @@ def assess(url):
 
 @app.get('/')
 def home(): return {'message':'PhishGuard AI API is running','status':'success','version':'3.0.0'}
+
 @app.get('/health')
-def health(): return {'status':'healthy','service':'PhishGuard AI','database':'available'}
+def health():
+    try:
+        with sqlite3.connect(DB_PATH, timeout=2) as db:
+            db.execute("SELECT 1 FROM scans LIMIT 1")
+
+    except sqlite3.Error:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "service": "PhishGuard AI",
+                "database": "unavailable"
+            }
+        )
+
+    return {
+        "status": "healthy",
+        "service": "PhishGuard AI",
+        "database": "available"
+    }
+
 @app.post('/analyze')
 def analyze(request: URLRequest):
     url=normalize_url(request.url); score,label,reasons=assess(url)

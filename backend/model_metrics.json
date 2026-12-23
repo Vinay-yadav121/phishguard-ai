@@ -1,0 +1,56 @@
+{
+    "accuracy": 0.9972734483442396,
+    "precision": 0.9992890433683546,
+    "recall": 0.9963768115942029,
+    "f1_score": 0.9978308026030369,
+    "confusion_matrix": [
+        [
+            7467,
+            9
+        ],
+        [
+            46,
+            12650
+        ]
+    ],
+    "classification_report": {
+        "Benign": {
+            "precision": 0.9938772793824039,
+            "recall": 0.9987961476725522,
+            "f1-score": 0.9963306424711456,
+            "support": 7476.0
+        },
+        "Phishing": {
+            "precision": 0.9992890433683546,
+            "recall": 0.9963768115942029,
+            "f1-score": 0.9978308026030369,
+            "support": 12696.0
+        },
+        "accuracy": 0.9972734483442396,
+        "macro avg": {
+            "precision": 0.9965831613753793,
+            "recall": 0.9975864796333775,
+            "f1-score": 0.9970807225370912,
+            "support": 20172.0
+        },
+        "weighted avg": {
+            "precision": 0.9972833747406048,
+            "recall": 0.9972734483442396,
+            "f1-score": 0.9972748241603431,
+            "support": 20172.0
+        }
+    },
+    "cross_validation_macro_f1": 0.9973193782914475,
+    "dataset_rows": 100856,
+    "training_rows": 80684,
+    "testing_rows": 20172,
+    "class_distribution": {
+        "benign": 37380,
+        "phishing": 63476
+    },
+    "dataset_sha256": "7be9f764ca3a59a98e70e5aa8adea74e03880464c01e97cbe7d0cf28f2834f91",
+    "random_state": 42,
+    "trained_at": "2026-12-22T14:37:33.821369+00:00",
+    "model_type": "TF-IDF + Logistic Regression",
+    "status": "experimental"
+}
